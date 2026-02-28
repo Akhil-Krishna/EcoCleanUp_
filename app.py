@@ -253,3 +253,16 @@ def logout():
     session.clear()
     flash('You have been logged out successfully.', 'info')
     return redirect(url_for('home'))
+# ─── Dashboard ───────────────────────────────────────────────────────────────
+
+@app.route('/dashboard')
+@login_required
+def dashboard():
+    """Role-based dashboard redirect."""
+    role = session.get('role')
+    if role == 'admin':
+        return redirect(url_for('admin_dashboard'))
+    elif role == 'event_leader':
+        return redirect(url_for('leader_dashboard'))
+    else:
+        return redirect(url_for('volunteer_dashboard'))
