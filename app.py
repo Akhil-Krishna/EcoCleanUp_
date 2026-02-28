@@ -116,3 +116,140 @@ def get_unread_notifications():
     cur.close()
     conn.close()
     return notifications
+
+
+# ─── Home & Auth Routes ──────────────────────────────────────────────────────
+
+@app.route('/')
+def home():
+    """Home page with login and registration links."""
+    return render_template('home.html')
+
+
+@app.route('/login', methods=['GET', 'POST'])
+def login():
+    """Login page for all users (volunteers, event leaders, admins)."""
+    if 'user_id' in session:
+        return redirect(url_for('dashboard'))
+
+    if request.method == 'POST':
+        username = request.form.get('username', '').strip()
+        password = request.form.get('password', '')
+
+        if not username or not password:
+            flash('Please enter both username and password.', 'danger')
+            return render_template('auth/login.html')
+
+        conn = get_db_connection()
+        cur = conn.cursor()
+        cur.execute(
+            "SELECT user_id, username, password_hash, full_name, role, status FROM users WHERE username = %s",
+            (username,)
+        )
+        user = cur.fetchone()
+        cur.close()
+        conn.close()
+
+        if user and check_password_hash(user[2], password):
+            if user[5] == 'inactive':
+                flash('Your account has been deactivated. Please contact an administrator.', 'danger')
+                return render_template('auth/login.html')
+
+            session['user_id'] = user[0]
+            session['username'] = user[1]
+            session['full_name'] = user[3]
+            session['role'] = user[4]
+
+            # Check for unread notifications
+            notifications = get_unread_notifications()
+            if notifications:
+                session['has_notifications'] = True
+
+            flash(f'Welcome back, {user[3]}!', 'success')
+            return redirect(url_for('dashboard'))
+        else:
+            flash('Invalid username or password. Please try again.', 'danger')
+
+    return render_template('auth/login.html')
+
+
+@app.route('/register', methods=['GET', 'POST'])
+def register():
+    """Registration page for new volunteers only."""
+    if 'user_id' in session:
+        return redirect(url_for('dashboard'))
+
+    if request.method == 'POST':
+        username = request.form.get('username', '').strip()
+        email = request.form.get('email', '').strip()
+        password = request.form.get('password', '')
+        confirm_password = request.form.get('confirm_password', '')
+        full_name = request.form.get('full_name', '').strip()
+        home_address = request.form.get('home_address', '').strip()
+        contact_number = request.form.get('contact_number', '').strip()
+        environmental_interests = request.form.get('environmental_interests', '').strip()
+
+        # Validation
+        errors = []
+        if not all([username, email, password, confirm_password, full_name]):
+            errors.append('Please fill in all required fields.')
+        if password != confirm_password:
+            errors.append('Passwords do not match.')
+
+        valid_pw, pw_msg = validate_password(password)
+        if not valid_pw:
+            errors.append(pw_msg)
+
+        if not re.match(r'^[^\s@]+@[^\s@]+\.[^\s@]+$', email):
+            errors.append('Please enter a valid email address.')
+
+        if errors:
+            for e in errors:
+                flash(e, 'danger')
+            return render_template('auth/register.html', form_data=request.form)
+
+        # Check username uniqueness
+        conn = get_db_connection()
+        cur = conn.cursor()
+        cur.execute("SELECT user_id FROM users WHERE username = %s", (username,))
+        if cur.fetchone():
+            flash('Username already taken. Please choose a different username.', 'danger')
+            cur.close()
+            conn.close()
+            return render_template('auth/register.html', form_data=request.form)
+
+        # Handle profile image upload
+        profile_image = None
+        if 'profile_image' in request.files:
+            file = request.files['profile_image']
+            if file and file.filename and allowed_file(file.filename):
+                filename = secure_filename(f"{username}_{file.filename}")
+                file.save(os.path.join(app.config['UPLOAD_FOLDER'], filename))
+                profile_image = filename
+
+        # Hash password and insert user
+        hashed_password = generate_password_hash(password)
+        cur.execute("""
+            INSERT INTO users (username, password_hash, full_name, email, contact_number, 
+                               home_address, profile_image, environmental_interests, role, status)
+            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, 'volunteer', 'active')
+            RETURNING user_id
+        """, (username, hashed_password, full_name, email, contact_number,
+              home_address, profile_image, environmental_interests))
+        conn.commit()
+        cur.close()
+        conn.close()
+
+        flash('Registration successful! Please log in.', 'success')
+        return redirect(url_for('login'))
+
+    return render_template('auth/register.html', form_data={})
+
+
+@app.route('/logout')
+@login_required
+def logout():
+    """Logout the current user."""
+    session.clear()
+    flash('You have been logged out successfully.', 'info')
+    return redirect(url_for('home'))
